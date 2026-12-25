@@ -18,7 +18,7 @@ function mapProduct(p) {
   const liquid = /\bml\b|\bcl\b|\bl\b|litro/i.test(p.quantity || '') || (p.categories_tags || []).some((c) => /beverages|bebidas|milks|leches/.test(c));
   const serving = n(p.serving_quantity);
   return {
-    id: 'off:' + p.code, name, brand: (p.brands || '').split(',')[0].trim(), barcode: p.code, source: 'off',
+    id: 'off:' + p.code, name, brand: String([].concat(p.brands || [])[0] || '').split(',')[0].replace(/^[a-z]{2}:/, '').trim(), barcode: p.code, source: 'off',
     sourceNote: 'Open Food Facts (datos aportados por la comunidad; verifica con la etiqueta)',
     category: guessCategory(name),
     per100: { kcal, protein: n(nu.proteins_100g), carbs: n(nu.carbohydrates_100g), fat: n(nu.fat_100g), fiber: n(nu.fiber_100g), sugar: n(nu.sugars_100g), satFat: n(nu['saturated-fat_100g']), salt: n(nu.salt_100g) },
@@ -31,7 +31,7 @@ async function getJSON(url, timeout = 12000) {
   const t = setTimeout(() => ctrl.abort(), timeout);
   try {
     const r = await fetch(url, { signal: ctrl.signal, headers: { Accept: 'application/json' } });
-    if (r.status === 429) throw new Error('Open Food Facts limita las búsquedas por minuto. Espera un momento y vuelve a intentarlo.');
+    if (r.status === 429) throw Object.assign(new Error('Open Food Facts limita las búsquedas por minuto. Espera un momento y vuelve a intentarlo.'), { rateLimited: true });
     if (!r.ok) throw new Error(`Open Food Facts no responde (error ${r.status}).`);
     return await r.json();
   } catch (e) {
@@ -39,10 +39,22 @@ async function getJSON(url, timeout = 12000) {
     throw e;
   } finally { clearTimeout(t); }
 }
+// Buscadores oficiales de Open Food Facts, por orden. Si uno está caído o tarda, se prueba el siguiente;
+// si avisa de demasiadas búsquedas (429) no se insiste con otro.
+const SEARCH_URLS = [
+  (t) => `https://es.openfoodfacts.org/cgi/search.pl?search_terms=${t}&search_simple=1&action=process&json=1&page_size=24&lc=es&cc=es&fields=${FIELDS}`,
+  (t) => `https://search.openfoodfacts.org/search?q=${t}&langs=es&page_size=24&fields=${FIELDS}`,
+  (t) => `${BASE}/cgi/search.pl?search_terms=${t}&search_simple=1&action=process&json=1&page_size=24&lc=es&cc=es&fields=${FIELDS}`,
+];
 export async function searchOFF(q) {
-  const url = `${BASE}/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=24&lc=es&cc=es&fields=${FIELDS}`;
-  const data = await getJSON(url);
-  return (data.products || []).map(mapProduct).filter((p) => p && p.per100.kcal != null);
+  let error;
+  for (const url of SEARCH_URLS) {
+    try {
+      const data = await getJSON(url(encodeURIComponent(q)), 8000);
+      return (data.products || data.hits || []).map(mapProduct).filter((p) => p && p.per100.kcal != null);
+    } catch (e) { error = e; if (e.rateLimited || !navigator.onLine) break; }
+  }
+  throw error;
 }
 export async function productByBarcode(code) {
   const clean = String(code).replace(/\D/g, '');
